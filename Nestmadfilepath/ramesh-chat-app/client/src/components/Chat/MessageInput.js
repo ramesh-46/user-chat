@@ -13,6 +13,8 @@ export default function MessageInput({ onSend, onTyping, theme = "light" }) {
   const [rec, setRec] = useState(null);
   const [openEm, setOpenEm] = useState(false);
   const [listening, setListening] = useState(false);
+  const [isSending, setIsSending] = useState(false);
+  const [sendError, setSendError] = useState("");
   const speechRef = useRef(null);
   const chunks = useRef([]);
   const fileRef = useRef();
@@ -83,21 +85,50 @@ export default function MessageInput({ onSend, onTyping, theme = "light" }) {
     if (fileRef.current) fileRef.current.value = "";
   };
 
-  const doSend = () => {
-    if (!text.trim() && files.length === 0) return;
-    if (files.length > 0) {
-      files.forEach((file) => {
-        if (file.type === "location") onSend(text.trim(), null, "location", JSON.stringify(file));
-        else onSend(text.trim(), file, fileType);
-      });
-    } else onSend(text.trim());
-    setText("");
-    setFiles([]);
-    setPreview(null);
-    setFileType(null);
-    if (fileRef.current) fileRef.current.value = "";
-    setOpenEm(false);
-    txtRef.current?.focus();
+  const doSend = async () => {
+    if (isSending || (!text.trim() && files.length === 0)) return;
+    setIsSending(true);
+    setSendError("");
+    let captionPending = !!text.trim();
+    try {
+      if (!files.length) {
+        const sent = await onSend(text.trim());
+        if (sent === false) throw new Error("Message could not be sent. Your text is still here.");
+      } else {
+        const failedFiles = [];
+        for (let index = 0; index < files.length; index += 1) {
+          const file = files[index];
+          let sent = false;
+          try {
+            sent = file.type === "location"
+              ? await onSend(captionPending ? text.trim() : "", null, "location", JSON.stringify(file))
+              : await onSend(captionPending ? text.trim() : "", file, fileType);
+          } catch (_) { sent = false; }
+          if (sent === false) {
+            failedFiles.push(...files.slice(index));
+            break;
+          }
+          captionPending = false;
+        }
+        if (failedFiles.length) {
+          setFiles(failedFiles);
+          if (!captionPending) setText("");
+          setSendError("Upload failed. Your unsent file(s) are still attached. Check your connection and tap send to retry.");
+          return;
+        }
+      }
+      setText("");
+      setFiles([]);
+      setPreview(null);
+      setFileType(null);
+      if (fileRef.current) fileRef.current.value = "";
+      setOpenEm(false);
+      txtRef.current?.focus();
+    } catch (error) {
+      setSendError(error.message || "Unable to send. Please retry.");
+    } finally {
+      setIsSending(false);
+    }
   };
 
   const handleKey = (e) => {
@@ -339,7 +370,8 @@ export default function MessageInput({ onSend, onTyping, theme = "light" }) {
           </button>
         </div>
       )}
-      <motion.button style={styles.send} whileTap={{ scale: 0.9 }} onClick={doSend}>
+      {sendError && <div role="alert" style={{ width: "100%", color: "#c0392b", fontSize: 12, padding: "4px 8px" }}>{sendError}</div>}
+      <motion.button style={{ ...styles.send, opacity: isSending ? 0.65 : 1 }} whileTap={{ scale: isSending ? 1 : 0.9 }} onClick={doSend} disabled={isSending}>
         <FaPaperPlane />
       </motion.button>
       <input
