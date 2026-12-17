@@ -63,19 +63,19 @@ router.post("/:groupId/messages", upload.single("file"), async (req, res) => {
     const text = String(req.body.text || "").trim();
     if (!text && !req.file) return res.status(400).json({ success: false, error: "Message cannot be empty" });
     const viewOnce = ["true", "1"].includes(String(req.body.viewOnce).toLowerCase());
-    const uploaded = req.file ? await uploadMedia(req.file, `groups/${group._id}/${req.user._id}`) : null;
     const message = await Message.create({
       sender: req.user._id,
       groupId: group._id,
       text,
       file: undefined,
-      storagePath: uploaded?.path,
-      mediaProvider: uploaded ? "supabase" : undefined,
       fileType: req.file ? (req.file.mimetype.startsWith("image/") ? "image" : req.file.mimetype.startsWith("video/") ? "video" : req.file.mimetype.startsWith("audio/") ? "audio" : "document") : undefined,
       mime: req.file?.mimetype,
       viewOnce: !!(viewOnce && req.file),
     });
-    if (uploaded) {
+    if (req.file) {
+      const uploaded = await uploadMedia(req.file, `groups/${group._id}/${req.user._id}`, { fileId: message._id, bucketName: "groupChatMedia" });
+      message.mediaProvider = uploaded.provider;
+      if (uploaded.provider === "supabase") message.storagePath = uploaded.path;
       message.file = `/api/group-messages/messages/${message._id}/media`;
       await message.save();
     }
@@ -95,7 +95,6 @@ router.post("/:groupId/messages", upload.single("file"), async (req, res) => {
       file: message.viewOnce ? null : message.file
     }});
   } catch (error) {
-    if (req.file) fs.promises.unlink(req.file.path).catch(() => {});
     if (error instanceof multer.MulterError) return res.status(413).json({ success: false, error: "File is too large (100 MB maximum)" });
     console.error("[GROUP_MESSAGE_SEND]", error);
     return res.status(500).json({ success: false, error: error.message || "Unable to send group message" });
@@ -154,13 +153,19 @@ router.get("/messages/:messageId/media", async (req, res) => {
       res.setHeader("Cache-Control", "no-store, private");
       return res.redirect(302, url);
     }
-    // Legacy local-disk attachments remain readable after this migration.
-    const filePath = path.join(privateDir, path.basename(message.file || ""));
-    if (!message.file || !fs.existsSync(filePath)) return res.status(404).json({ success: false, error: "Media file is unavailable" });
-    res.setHeader("Content-Type", message.mime || "application/octet-stream");
+    // MongoDB GridFS fallback serves group attachments when Supabase is unavailable.
+    if (!mongoose.connection.db) return res.status(404).json({ success: false, error: "Media file is unavailable" });
+    const bucket = new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: "groupChatMedia" });
+    const fileId = new mongoose.Types.ObjectId(message._id);
+    const files = await bucket.find({ _id: fileId }).toArray();
+    if (!files.length) return res.status(404).json({ success: false, error: "Media file is unavailable" });
+    res.setHeader("Content-Type", message.mime || files[0].contentType || "application/octet-stream");
     res.setHeader("Cache-Control", "no-store, private");
     res.setHeader("X-Content-Type-Options", "nosniff");
-    return res.sendFile(filePath);
+    return bucket.openDownloadStream(fileId).on("error", (streamError) => {
+      console.error("[GROUP_MEDIA_STREAM]", streamError);
+      if (!res.headersSent) res.status(404).end(); else res.end();
+    }).pipe(res);
   } catch (error) {
     console.error("[GROUP_MEDIA_READ]", error);
     return res.status(500).json({ success: false, error: "Unable to open media" });
