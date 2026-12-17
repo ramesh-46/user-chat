@@ -1,6 +1,7 @@
 const { createClient } = require("@supabase/supabase-js");
 const path = require("path");
 const crypto = require("crypto");
+const mongoose = require("mongoose");
 
 const MAX_FILE_SIZE = 100 * 1024 * 1024;
 const BUCKET = process.env.SUPABASE_STORAGE_BUCKET || "chat-media";
@@ -35,7 +36,7 @@ async function verifyStorageConnection() {
   return { connected: true, bucket: BUCKET };
 }
 
-async function uploadMedia(file, folder) {
+async function uploadMedia(file, folder, fallback = {}) {
   if (!file?.buffer || !file.mimetype) throw new Error("A valid media file is required.");
   if (file.size > MAX_FILE_SIZE) {
     const error = new Error("File is too large (100 MB maximum).");
@@ -46,12 +47,13 @@ async function uploadMedia(file, folder) {
   const ext = path.extname(file.originalname || "").toLowerCase().replace(/[^.a-z0-9]/g, "").slice(0, 12);
   const safeFolder = String(folder || "uploads").split("/").map(safeSegment).join("/");
   const objectPath = `${safeFolder}/${Date.now()}-${crypto.randomUUID()}${ext}`;
-  const storage = getClient().storage.from(BUCKET);
+  let storage;
   let lastError;
+  try { storage = getClient().storage.from(BUCKET); } catch (error) { lastError = error; }
 
   // Retry transient network / rate-limit / server errors without ever storing
   // media binaries in MongoDB or falling back to Render's temporary disk.
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
+  for (let attempt = 1; storage && attempt <= 3; attempt += 1) {
     try {
       const { data, error } = await storage.upload(objectPath, file.buffer, {
         contentType: file.mimetype,
@@ -59,7 +61,7 @@ async function uploadMedia(file, folder) {
         upsert: false,
       });
       if (!error && data?.path) {
-        return { path: data.path, bucket: BUCKET, size: file.size, mime: file.mimetype };
+        return { path: data.path, provider: "supabase", bucket: BUCKET, size: file.size, mime: file.mimetype };
       }
       lastError = error || new Error("Storage did not confirm the uploaded file.");
       const status = Number(lastError.statusCode || lastError.status || 0);
@@ -72,7 +74,25 @@ async function uploadMedia(file, folder) {
     await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
   }
 
-  const uploadError = new Error(`Supabase upload failed after 3 attempts: ${lastError?.message || "Unknown storage error"}`);
+  if (fallback.fileId && fallback.bucketName) {
+    try {
+      if (!mongoose.connection.db || mongoose.connection.readyState !== 1) throw new Error("MongoDB is not connected");
+      const id = new mongoose.Types.ObjectId(String(fallback.fileId));
+      const bucket = new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: fallback.bucketName });
+      await new Promise((resolve, reject) => {
+        const stream = bucket.openUploadStreamWithId(id, file.originalname || "attachment", { contentType: file.mimetype || "application/octet-stream" });
+        stream.once("error", reject);
+        stream.once("finish", resolve);
+        stream.end(file.buffer);
+      });
+      console.warn("[MEDIA_STORAGE] Supabase unavailable; saved attachment to MongoDB GridFS.");
+      return { path: String(id), provider: "gridfs", bucket: fallback.bucketName, size: file.size, mime: file.mimetype };
+    } catch (fallbackError) {
+      fallbackError.message = "Supabase and MongoDB media fallback both failed: " + fallbackError.message;
+      throw fallbackError;
+    }
+  }
+  const uploadError = new Error("Supabase upload failed: " + (lastError?.message || "Unknown storage error"));
   uploadError.code = lastError?.statusCode || lastError?.status || "SUPABASE_UPLOAD_FAILED";
   throw uploadError;
 }
