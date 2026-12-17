@@ -8,7 +8,7 @@ const messageSchema = new Schema(
     text: { type: String, maxlength: 10000 },
     file: String,
     storagePath: String,
-    mediaProvider: { type: String, enum: ["supabase"], default: undefined },
+    mediaProvider: { type: String, enum: ["supabase", "gridfs"], default: undefined },
     fileType: String,
     mime: String,
     content: Schema.Types.Mixed,
