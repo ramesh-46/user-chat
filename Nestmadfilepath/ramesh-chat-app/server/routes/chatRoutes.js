@@ -349,16 +349,17 @@ router.post("/messages", upload.single("file"), async (req, res) => {
       }
     }
 
-    const uploaded = req.file ? await uploadMedia(req.file, `direct/${sender}/${receiver}`) : null;
     console.log("📤 [DEBUG] Creating Message document...");
     const msg = await Message.create({
       sender, receiver, text, file: undefined, fileType,
-      mime: req.file?.mimetype, storagePath: uploaded?.path,
-      mediaProvider: uploaded ? "supabase" : undefined,
+      mime: req.file?.mimetype,
       content: content ? JSON.parse(content) : null,
       replyTo: replyTo && mongoose.Types.ObjectId.isValid(replyTo) ? replyTo : null,
     });
-    if (uploaded) {
+    if (req.file) {
+      const uploaded = await uploadMedia(req.file, `direct/${sender}/${receiver}`, { fileId: msg._id, bucketName: "directChatMedia" });
+      msg.mediaProvider = uploaded.provider;
+      if (uploaded.provider === "supabase") msg.storagePath = uploaded.path;
       msg.file = `/api/media/${msg._id}`;
       await msg.save();
     }
