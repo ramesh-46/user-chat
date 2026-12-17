@@ -203,7 +203,7 @@ export default function ChatWindow({ peer, onBack = () => {} }) {
   }, [msgs, selectedMessages, showScrollDown]);
 
   const send = async (text, file, fileType, content) => {
-    if (isUserBlocked) return;
+    if (isUserBlocked) return false;
     const pendingId = `pending-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const optimistic = {
       _id: pendingId, sender: userId, receiver: peerId, text: text || "",
@@ -214,7 +214,7 @@ export default function ChatWindow({ peer, onBack = () => {} }) {
     fd.append("sender", userId);
     fd.append("receiver", peerId);
     if (text) fd.append("text", text);
-    if (file) fd.append("file", file);
+    if (file) fd.append("file", file, file.name || "voice-message.webm");
     if (fileType) fd.append("fileType", fileType);
     if (content) fd.append("content", content);
     if (replyTo?._id) fd.append("replyTo", replyTo._id);
@@ -224,10 +224,12 @@ export default function ChatWindow({ peer, onBack = () => {} }) {
       setReplyTo(null);
       setMsgs((prev) => prev.map((item) => item._id === pendingId ? message : item)
         .filter((item, index, items) => items.findIndex((entry) => entry._id === item._id) === index));
+      return true;
     } catch (error) {
       setMsgs((prev) => prev.filter((item) => item._id !== pendingId));
       console.error("Error sending message:", error);
-      alert(error.response?.data?.error || "Message could not be sent. Please try again.");
+      alert(error.response?.data?.error || error.message || "Message could not be sent. Please try again.");
+      return false;
     }
   };
 
