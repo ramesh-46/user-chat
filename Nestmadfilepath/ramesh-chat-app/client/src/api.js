@@ -4,7 +4,9 @@ import { auth } from "./firebase";
 
 const api = axios.create({
   baseURL: "https://user-chat-9luh.onrender.com/api",
-  timeout: 30000,
+  timeout: 180000,
+  maxBodyLength: Infinity,
+  maxContentLength: Infinity,
 });
 
 // Attach the signed-in Firebase user's ID token to protected API requests.
@@ -48,7 +50,7 @@ export const fetchPublicUsers = (userId) => api.get(`/public-users/${userId}`);
 export const markConversationRead = (userId, peerId) =>
   api.post(`/messages/read/${peerId}`, { userId });
 export const sendMessage = (formData) =>
-  api.post("/messages", formData, { headers: { "Content-Type": "multipart/form-data" } });
+  api.post("/messages", formData, { timeout: 180000 });
 
 // Cloud-synced account appearance preferences
 export const getThemePreferences = () => api.get("/settings/preferences");
@@ -79,7 +81,7 @@ export const deleteGroup = (groupId) => api.delete(`/groups/${groupId}`);
 export const leaveGroup = (groupId) => api.post(`/groups/${groupId}/leave`);
 export const fetchGroupMessages = (groupId) => api.get(`/group-messages/${groupId}/messages`);
 export const sendGroupMessage = (groupId, formData) =>
-  api.post(`/group-messages/${groupId}/messages`, formData, { headers: { "Content-Type": "multipart/form-data" } });
+  api.post(`/group-messages/${groupId}/messages`, formData, { timeout: 180000 });
 export const deleteGroupMessage = (messageId, forEveryone = false) =>
   api.delete(`/group-messages/messages/${messageId}`, { params: { forEveryone } });
 export const fetchGroupMedia = (messageId) =>
@@ -87,7 +89,7 @@ export const fetchGroupMedia = (messageId) =>
 
 // 24-hour status updates
 export const fetchStatuses = () => api.get("/statuses");
-export const createStatus = (formData) => api.post("/statuses", formData, { headers: { "Content-Type": "multipart/form-data" } });
+export const createStatus = (formData) => api.post("/statuses", formData, { timeout: 180000 });
 export const viewStatus = (id) => api.post(`/statuses/${id}/view`);
 export const fetchStatusViewers = (id) => api.get(`/statuses/${id}/viewers`);
 export const deleteStatus = (id) => api.delete(`/statuses/${id}`);
