@@ -42,14 +42,39 @@ async function uploadMedia(file, folder) {
     error.code = "LIMIT_FILE_SIZE";
     throw error;
   }
+
   const ext = path.extname(file.originalname || "").toLowerCase().replace(/[^.a-z0-9]/g, "").slice(0, 12);
   const safeFolder = String(folder || "uploads").split("/").map(safeSegment).join("/");
   const objectPath = `${safeFolder}/${Date.now()}-${crypto.randomUUID()}${ext}`;
-  const { error } = await getClient().storage.from(BUCKET).upload(objectPath, file.buffer, {
-    contentType: file.mimetype, cacheControl: "3600", upsert: false
-  });
-  if (error) throw new Error(`Supabase upload failed: ${error.message}`);
-  return { path: objectPath, bucket: BUCKET, size: file.size, mime: file.mimetype };
+  const storage = getClient().storage.from(BUCKET);
+  let lastError;
+
+  // Retry transient network / rate-limit / server errors without ever storing
+  // media binaries in MongoDB or falling back to Render's temporary disk.
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      const { data, error } = await storage.upload(objectPath, file.buffer, {
+        contentType: file.mimetype,
+        cacheControl: "3600",
+        upsert: false,
+      });
+      if (!error && data?.path) {
+        return { path: data.path, bucket: BUCKET, size: file.size, mime: file.mimetype };
+      }
+      lastError = error || new Error("Storage did not confirm the uploaded file.");
+      const status = Number(lastError.statusCode || lastError.status || 0);
+      const retryable = !status || status === 408 || status === 429 || status >= 500;
+      if (!retryable || attempt === 3) break;
+    } catch (error) {
+      lastError = error;
+      if (attempt === 3) break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
+  }
+
+  const uploadError = new Error(`Supabase upload failed after 3 attempts: ${lastError?.message || "Unknown storage error"}`);
+  uploadError.code = lastError?.statusCode || lastError?.status || "SUPABASE_UPLOAD_FAILED";
+  throw uploadError;
 }
 
 async function deleteMedia(objectPath) {
